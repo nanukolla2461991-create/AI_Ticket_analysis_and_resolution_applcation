@@ -25,6 +25,7 @@ WRAP = Alignment(wrap_text=True, vertical="top")
 BEFORE = [("Ticket ID", 12), ("Excel row", 9), ("Subject", 36), ("Description", 60)]
 AFTER = [("AI priority", 11), ("AI category", 26), ("AI summary", 50), ("Likely root cause", 50),
          ("Resolution steps", 80), ("Questions for the user", 50), ("Suggested reusable components", 40),
+         ("SOPs", 40),
          ("Confidence", 11), ("AI source", 22)]
 
 
@@ -51,7 +52,7 @@ def build_export(request: ExportRequest) -> bytes:
         t, r = item.ticket, item.result
         row = [t.id, t.row, t.subject, t.description] + [t.other_fields.get(k, "") for k in extra_keys]
         if r is None:
-            row += ["", "", "Not analysed", "", "", "", "", "", ""]
+            row += ["", "", "Not analysed", "", "", "", "", "", "", ""]
         else:
             analysed += 1
             a = r.analysis
@@ -60,9 +61,14 @@ def build_export(request: ExportRequest) -> bytes:
             suggested = "\n".join(
                 f"- {n}" + (f" ({by_name[n].status})" if n in by_name and by_name[n].status else "")
                 for n in a.suggested_components)
+            if r.sops_sent or not r.sops:
+                sops = "\n".join(f"- {n}" for n in a.sops_used)
+            else:
+                sops = "Possible matches (not read by the AI):\n" + "\n".join(f"- {s.name}" for s in r.sops)
             row += [a.priority, a.category, a.summary, a.likely_root_cause,
                     "\n".join(f"{i}. {s}" for i, s in enumerate(a.resolution_steps, start=1)),
-                    "\n".join(f"- {q}" for q in a.questions_for_user), suggested, a.confidence, source]
+                    "\n".join(f"- {q}" for q in a.questions_for_user), suggested,
+                    sops, a.confidence, source]
         ws.append(row)
         excel_row = ws.max_row
         for cell in ws[excel_row]:

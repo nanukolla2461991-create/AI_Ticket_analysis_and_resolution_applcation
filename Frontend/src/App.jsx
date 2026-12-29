@@ -1,25 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   AuthRequiredError,
   analyzeTicket,
+  chatAboutTicket,
   downloadComponentFile,
+  downloadSop,
   exportExcel,
   getAIStatus,
+  getMe,
   login,
+  logout,
   readExcel,
 } from "./api.js";
+import SopLibrary from "./SopLibrary.jsx";
+import SopSync from "./SopSync.jsx";
+import ComponentSync from "./ComponentSync.jsx";
+import { saveBlob } from "./files.js";
 
-// Saves a Blob as a file through a temporary link.
-function saveBlob(blob, fileName) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
+const ComponentLibrary = lazy(() => import("./ComponentLibrary.jsx")); // large, and only for admin
 
 function formatBytes(n) {
   if (n == null) return "";
@@ -136,6 +134,7 @@ function ThemeToggle({ theme, onChange }) {
 }
 
 function SignIn({ onSignedIn }) {
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -145,7 +144,7 @@ function SignIn({ onSignedIn }) {
     setBusy(true);
     setError("");
     try {
-      await login(password);
+      await login(username.trim(), password);
       onSignedIn();
     } catch (err) {
       setError(err.message);
@@ -156,7 +155,20 @@ function SignIn({ onSignedIn }) {
   return (
     <form className="signin" onSubmit={submit} aria-label="Sign in">
       <h2>Sign in</h2>
-      <p className="muted">This app is password protected. Ask the person who shared the link for the password.</p>
+      <p className="muted">This app is password protected. Ask the person who shared the link for the user name and password.</p>
+      <label className="label" htmlFor="username">
+        User name
+      </label>
+      <input
+        id="username"
+        autoComplete="username"
+        autoCapitalize="none"
+        spellCheck={false}
+        autoFocus
+        maxLength={100}
+        value={username}
+        onChange={(e) => setUsername(e.target.value)}
+      />
       <label className="label" htmlFor="password">
         Password
       </label>
@@ -164,7 +176,6 @@ function SignIn({ onSignedIn }) {
         id="password"
         type="password"
         autoComplete="current-password"
-        autoFocus
         value={password}
         onChange={(e) => setPassword(e.target.value)}
       />
@@ -173,7 +184,7 @@ function SignIn({ onSignedIn }) {
           {error}
         </p>
       )}
-      <button type="submit" className="btn btn-primary" disabled={busy || !password}>
+      <button type="submit" className="btn btn-primary" disabled={busy || !username.trim() || !password}>
         {busy ? "Signing in…" : "Sign in"}
       </button>
     </form>
@@ -342,6 +353,78 @@ function ComponentsView({ components, note, suggested }) {
   );
 }
 
+// The company's SOPs for the selected ticket: the ones the solution follows, then other search hits, folded
+// away. If the AI was not given the SOPs (sent = false), all matches are listed and the page says so.
+// Nothing is shown when the SOP library is switched off (no matches and no note).
+function SopsView({ sops, note, used, sent }) {
+  const [error, setError] = useState("");
+  const [downloading, setDownloading] = useState(null);
+  if (sops.length === 0 && !note) return null;
+  const picked = new Set(used);
+  const followed = sops.filter((s) => picked.has(s.name));
+  const others = sent ? sops.filter((s) => !picked.has(s.name)) : [];
+
+  const download = async (sop) => {
+    setError("");
+    setDownloading(sop.id);
+    try {
+      saveBlob(await downloadSop(sop.id), sop.file_name);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const renderList = (list) => (
+    <ul className="components">
+      {list.map((s) => (
+        <li key={s.id} className={picked.has(s.name) ? "component recommended" : "component"}>
+          <button
+            type="button"
+            className="link"
+            onClick={() => download(s)}
+            disabled={downloading === s.id}
+            aria-label={`Download ${s.file_name}`}
+          >
+            {downloading === s.id ? "Downloading…" : s.name}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+
+  return (
+    <section aria-label="SOPs">
+      <h3 className="kicker">SOPs for this ticket</h3>
+      {sops.length === 0 && <p className="muted small">{note}</p>}
+      {!sent && sops.length > 0 && (
+        <>
+          <p className="muted small">
+            Possible matches from a search on this server. The AI has not read them, so check its steps against the SOP.
+          </p>
+          {renderList(sops)}
+        </>
+      )}
+      {sent && followed.length > 0 && renderList(followed)}
+      {sent && sops.length > 0 && followed.length === 0 && (
+        <p className="muted small">The solution does not follow a specific SOP.</p>
+      )}
+      {others.length > 0 && (
+        <details className="other-matches">
+          <summary className="small">Other SOP matches ({others.length}), not used in this solution</summary>
+          {renderList(others)}
+        </details>
+      )}
+      {error && (
+        <p className="callout callout-danger small" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function AnalysisView({ state, onAnalyze }) {
   if (!state) {
     return (
@@ -367,7 +450,7 @@ function AnalysisView({ state, onAnalyze }) {
     );
   }
 
-  const { analysis: a, source, model } = state.data;
+  const { analysis: a, source } = state.data;
   return (
     <div className="analysis" aria-label="AI analysis">
       {source === "demo" && (
@@ -402,29 +485,171 @@ function AnalysisView({ state, onAnalyze }) {
           </ul>
         </>
       )}
+      <SopsView
+        key={`sops-${state.data.row}`}
+        sops={state.data.sops ?? []}
+        note={state.data.sops_note}
+        used={a.sops_used ?? []}
+        sent={state.data.sops_sent ?? false}
+      />
       <ComponentsView
         key={state.data.row}
         components={state.data.components ?? []}
         note={state.data.components_note}
         suggested={a.suggested_components ?? []}
       />
-      <p className="caption">
-        {source !== "demo" ? `Generated by ${model}. AI suggestion, not verified: check before acting.` : "Demo mode."}{" "}
-        <button type="button" className="link" onClick={onAnalyze}>
-          Analyse again
-        </button>
-      </p>
     </div>
   );
 }
 
-function TicketDetail({ ticket, analysis, onAnalyze, onClose }) {
+const MAX_CHAT_IMAGES = 10; // ticket and its chat together (the backend's limit)
+
+// A chat message; the parts between ``` lines are code, shown with a button to copy them.
+function ChatText({ text }) {
+  const parts = text.split(/^[ \t]*```.*(?:\n|$)/m); // text, code, text, …
+  return parts.map((part, i) => {
+    const shown = part.replace(/^\n+|\s+$/g, "");
+    if (!shown) return null;
+    return i % 2 ? <ChatCode key={i} code={shown} /> : <p key={i} className="chat-text">{shown}</p>;
+  });
+}
+
+function ChatCode({ code }) {
+  const [label, setLabel] = useState("Copy");
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setLabel("Copied");
+    } catch {
+      setLabel("Select the text to copy it");
+    }
+    setTimeout(() => setLabel("Copy"), 2500);
+  };
+  return (
+    <div className="chat-code">
+      <div className="chat-code-head">
+        <span className="muted small">Written by AI: test it before you share it</span>
+        <button type="button" className="btn btn-ghost btn-small" onClick={copy}>
+          {label}
+        </button>
+      </div>
+      <pre tabIndex={0} aria-label="Code">{code}</pre>
+    </div>
+  );
+}
+
+// The follow-up chat under a ticket's solution: ask for more detail, or give the AI more information,
+// then optionally have the solution rewritten from the conversation.
+function ChatView({ ticket, chat, onSend, onRetry, onUpdate }) {
+  const messages = chat?.messages ?? [];
+  const status = chat?.status ?? "idle";
+  const busy = status === "sending" || status === "updating";
+  const [text, setText] = useState("");
+  const used = (ticket.images?.length ?? 0) + messages.reduce((n, m) => n + (m.images?.length ?? 0), 0);
+  const attach = useAttachments(Math.min(MAX_IMAGES, MAX_CHAT_IMAGES - used), "this chat");
+  const listRef = useRef(null);
+  const canSend = (text.trim() || attach.images.length > 0) && !busy && !attach.reading;
+  const hasReply = messages.some((m) => m.role === "assistant");
+
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [messages.length, status]);
+
+  const send = () => {
+    if (!canSend) return;
+    onSend(text.trim(), attach.images);
+    setText("");
+    attach.clear();
+  };
+
+  return (
+    <section className="chat" aria-label="Follow-up chat">
+      <h3 className="kicker">Ask a follow-up</h3>
+      {messages.length === 0 && (
+        <p className="muted small">
+          Need a query or more detail on a step, or have more information? Ask here, answer the AI's questions, or add error
+          text and screenshots. Then update the solution from the chat.
+        </p>
+      )}
+      {messages.length > 0 && (
+        <ol className="chat-log" ref={listRef} aria-label="Chat messages">
+          {messages.map((m, i) =>
+            m.role === "note" ? (
+              <li key={i} className="chat-note">
+                {m.content}
+              </li>
+            ) : (
+              <li key={i} className={`chat-msg chat-${m.role}`}>
+                <span className="chat-who">{m.role === "user" ? "You" : "AI"}</span>
+                {m.images?.length > 0 && <Thumbnails images={m.images} />}
+                {m.content &&
+                  (m.role === "assistant" ? <ChatText text={m.content} /> : <p className="chat-text">{m.content}</p>)}
+              </li>
+            ),
+          )}
+          {status === "sending" && <li className="chat-note">AI is answering…</li>}
+          {status === "updating" && <li className="chat-note">Updating the solution from this chat…</li>}
+        </ol>
+      )}
+      {status === "error" && (
+        <div className="callout callout-danger small" role="alert">
+          {chat.error}{" "}
+          {chat.failed === "send" && (
+            <button type="button" className="link" onClick={onRetry}>
+              Try again
+            </button>
+          )}
+        </div>
+      )}
+      <div className={`chat-compose ${attach.dragging ? "dragging" : ""}`} {...attach.dropTarget}>
+        {attach.images.length > 0 && <Thumbnails images={attach.images} onRemove={attach.remove} />}
+        <textarea
+          rows={3}
+          aria-label="Message to the AI"
+          placeholder="e.g. Where do I find the request log? or: The error says ORA-01403…  (Enter to send, Shift+Enter for a new line)"
+          value={text}
+          maxLength={20000}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        <div className="chat-actions">
+          <ScreenshotPicker attach={attach} label="Add screenshot" className="btn btn-ghost btn-small" />
+          <span className="spacer" />
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
+            onClick={onUpdate}
+            disabled={!hasReply || busy}
+            title={hasReply ? "Rewrite the solution using this chat" : "Chat with the AI first"}
+          >
+            Update solution
+          </button>
+          <button type="button" className="btn btn-primary btn-small" onClick={send} disabled={!canSend}>
+            Send
+          </button>
+        </div>
+      </div>
+      {attach.error && (
+        <p className="callout callout-danger small" role="alert">
+          {attach.error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function TicketDetail({ ticket, typed, analysis, onAnalyze, onClose, chat, onChatSend, onChatRetry, onChatUpdate }) {
   const extras = Object.entries(ticket.other_fields);
   return (
     <aside className="detail" aria-label="Ticket detail">
       <div className="detail-head">
         <span className="ticket-id">{ticket.id}</span>
-        <span className="faint small">Excel row {ticket.row}</span>
+        <span className="faint small">{typed ? "Typed ticket" : `Excel row ${ticket.row}`}</span>
         <button type="button" className="close" onClick={onClose} aria-label="Close detail">
           ×
         </button>
@@ -432,6 +657,12 @@ function TicketDetail({ ticket, analysis, onAnalyze, onClose }) {
       <h2>{ticket.subject || <span className="muted">(no subject)</span>}</h2>
       <h3 className="kicker">Description</h3>
       <p className="description">{ticket.description || <span className="muted">(no description)</span>}</p>
+      {ticket.images?.length > 0 && (
+        <>
+          <h3 className="kicker">Screenshots</h3>
+          <Thumbnails images={ticket.images} />
+        </>
+      )}
       {extras.length > 0 && (
         <>
           <h3 className="kicker">Other fields</h3>
@@ -447,60 +678,353 @@ function TicketDetail({ ticket, analysis, onAnalyze, onClose }) {
       )}
       <h3 className="kicker">AI solution</h3>
       <AnalysisView state={analysis} onAnalyze={onAnalyze} />
+      {(analysis?.status === "done" || chat?.messages.length > 0) && (
+        <ChatView
+          key={ticket.row}
+          ticket={ticket}
+          chat={chat}
+          onSend={onChatSend}
+          onRetry={onChatRetry}
+          onUpdate={onChatUpdate}
+        />
+      )}
     </aside>
   );
 }
 
-export default function App() {
-  const [file, setFile] = useState(null);
-  const [result, setResult] = useState(null);
+// The two ways to bring tickets in, and the views for admin (the backend checks this too). Each way keeps its own list, so switching never loses work.
+const MODES = [
+  { id: "file", label: "Upload a file" },
+  { id: "typed", label: "Type a ticket" },
+  { id: "sops", label: "SOP library", admin: true },
+  { id: "sync", label: "SOP sync", admin: true },
+  { id: "components", label: "Reusable components", admin: true },
+  { id: "component-sync", label: "Component sync", admin: true },
+];
+
+function ModeSwitch({ modes, mode, onChange }) {
+  return (
+    <div className="mode-switch" role="group" aria-label="View">
+      {modes.map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          className={`mode-btn ${mode === m.id ? "active" : ""}`}
+          aria-pressed={mode === m.id}
+          onClick={() => onChange(m.id)}
+        >
+          {m.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Typed tickets are shown and exported like an uploaded file with this name.
+const TYPED_RESULT = {
+  file_name: "Typed tickets.xlsx",
+  sheet: "Typed tickets",
+  sheets: [],
+  tickets: [],
+  warnings: [],
+};
+
+// ---- Screenshots on typed tickets. The backend accepts the same types and limits.
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const MAX_IMAGES = 5;
+const MAX_IMAGE_BYTES = 3_750_000; // per image, after scaling down
+const MAX_EDGE = 1568; // the AI scales larger images down anyway; sending less is faster
+
+const imageSrc = (img) => `data:${img.media_type};base64,${img.data}`;
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+// Scales a large screenshot down to MAX_EDGE on its long side. Returns null to keep the original
+// (small enough already, a GIF, or the browser can't do it).
+async function shrink(file) {
+  if (typeof createImageBitmap !== "function" || file.type === "image/gif") return null;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size <= MAX_IMAGE_BYTES) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const encode = (type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+    // PNG keeps screenshot text sharp; fall back to JPEG if it is still too big.
+    let blob = await encode(file.type === "image/png" ? "image/png" : "image/jpeg", 0.9);
+    if (blob && blob.size > MAX_IMAGE_BYTES) blob = await encode("image/jpeg", 0.85);
+    return blob;
+  } catch {
+    return null;
+  }
+}
+
+// File -> { name, media_type, data } as the backend expects, or throws a message for the user.
+async function readImage(file, index) {
+  const name = file.name && file.name !== "image.png" ? file.name : `screenshot-${index}.png`;
+  if (!IMAGE_TYPES.includes(file.type)) throw new Error(`${name} is not a PNG, JPEG, GIF or WebP image.`);
+  const blob = (await shrink(file)) ?? file;
+  if (blob.size > MAX_IMAGE_BYTES) throw new Error(`${name} is too large (over 3.75 MB, even scaled down).`);
+  return { name, media_type: blob.type || file.type, data: await blobToBase64(blob) };
+}
+
+function Thumbnails({ images, onRemove }) {
+  return (
+    <ul className="thumbs" aria-label="Screenshots">
+      {images.map((img, i) => (
+        <li key={`${img.name}-${i}`} className="thumb">
+          <a href={imageSrc(img)} target="_blank" rel="noreferrer" title={img.name}>
+            <img src={imageSrc(img)} alt={img.name} />
+          </a>
+          {onRemove && (
+            <button type="button" className="thumb-remove" aria-label={`Remove ${img.name}`} onClick={() => onRemove(i)}>
+              ×
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// Screenshots being attached to something (a new ticket or a chat message): paste, drop or pick.
+// room: how many more fit (the backend allows 5 per ticket or message, 10 per ticket and its chat).
+function useAttachments(room, where) {
+  const [images, setImages] = useState([]);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const left = Math.max(0, room - images.length);
+
+  const add = async (files) => {
+    const list = [...files].filter((f) => f.type.startsWith("image/"));
+    if (list.length === 0) return;
+    setError("");
+    if (left === 0) {
+      setError(`No more screenshots fit on ${where}.`);
+      return;
+    }
+    setReading(true);
+    const added = [];
+    const problems = [];
+    for (const [i, file] of list.slice(0, left).entries()) {
+      try {
+        added.push(await readImage(file, images.length + i + 1));
+      } catch (e) {
+        problems.push(e.message);
+      }
+    }
+    if (list.length > left) problems.push(`Only ${room} screenshots fit on ${where}; the rest were left out.`);
+    setImages((prev) => [...prev, ...added].slice(0, room));
+    setError(problems.join(" "));
+    setReading(false);
+  };
+
+  // Props for the element that takes pasted and dropped screenshots. Pasted text still pastes.
+  const dropTarget = {
+    onPaste: (e) => {
+      const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+      if (files.length === 0) return;
+      if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+      add(files);
+    },
+    onDragOver: (e) => {
+      e.preventDefault();
+      setDragging(true);
+    },
+    onDragLeave: () => setDragging(false),
+    onDrop: (e) => {
+      e.preventDefault();
+      setDragging(false);
+      add(e.dataTransfer.files);
+    },
+  };
+
+  const remove = (index) => setImages((prev) => prev.filter((_, k) => k !== index));
+  const clear = () => {
+    setImages([]);
+    setError("");
+  };
+  return { images, error, reading, dragging, left, add, remove, clear, dropTarget };
+}
+
+// The hidden file picker plus its "Add screenshots" button.
+function ScreenshotPicker({ attach, label = "Add screenshots", className = "btn btn-ghost" }) {
+  const pickerRef = useRef(null);
+  return (
+    <>
+      <button
+        type="button"
+        className={className}
+        onClick={() => pickerRef.current.click()}
+        disabled={attach.reading || attach.left === 0}
+      >
+        {attach.reading ? "Adding…" : label}
+      </button>
+      <input
+        ref={pickerRef}
+        type="file"
+        accept={IMAGE_TYPES.join(",")}
+        multiple
+        hidden
+        aria-label="Screenshot files"
+        onChange={(e) => {
+          attach.add(e.target.files);
+          e.target.value = "";
+        }}
+      />
+    </>
+  );
+}
+
+function TicketForm({ onSubmit }) {
+  const [subject, setSubject] = useState("");
+  const [description, setDescription] = useState("");
+  const attach = useAttachments(MAX_IMAGES, "one ticket");
+  const { images } = attach;
+  const ready = (subject.trim() || description.trim() || images.length > 0) && !attach.reading;
+
+  const submit = (e) => {
+    e.preventDefault();
+    if (!ready) return;
+    onSubmit(subject.trim(), description.trim(), images);
+    setSubject("");
+    setDescription("");
+    attach.clear();
+  };
+
+  return (
+    <form
+      className={`ticket-form ${attach.dragging ? "dragging" : ""}`}
+      onSubmit={submit}
+      {...attach.dropTarget}
+      aria-label="New ticket"
+    >
+      <label className="label" htmlFor="new-subject">
+        Subject
+      </label>
+      <input
+        id="new-subject"
+        value={subject}
+        placeholder="e.g. Problem with PO Extract"
+        maxLength={1000}
+        onChange={(e) => setSubject(e.target.value)}
+      />
+      <label className="label" htmlFor="new-description">
+        Description
+      </label>
+      <textarea
+        id="new-description"
+        rows={5}
+        value={description}
+        placeholder="What happened, error messages, order or PO numbers… or paste a screenshot here (Ctrl+V)."
+        maxLength={20000}
+        onChange={(e) => setDescription(e.target.value)}
+      />
+      {(images.length > 0 || attach.reading) && (
+        <div className="shot-zone">
+          {images.length > 0 && <Thumbnails images={images} onRemove={attach.remove} />}
+          {attach.reading && <span className="hint">Adding screenshot…</span>}
+        </div>
+      )}
+      {attach.error && (
+        <p className="callout callout-danger small" role="alert">
+          {attach.error}
+        </p>
+      )}
+      <div className="ticket-form-actions">
+        <button type="submit" className="btn btn-primary" disabled={!ready}>
+          Analyse ticket
+        </button>
+        <span className="hint">
+          Give a subject, a description, screenshots or any mix. Each ticket is added to the list below.
+        </span>
+      </div>
+    </form>
+  );
+}
+
+// One list of tickets with its AI answers, search, selection, "Analyse all" and export.
+function useWorkspace(onAuthRequired, setError) {
+  const [result, setResult] = useState(null);
   const [query, setQuery] = useState("");
   const [selectedRow, setSelectedRow] = useState(null);
-  const [aiStatus, setAIStatus] = useState(null);
   const [analyses, setAnalyses] = useState({}); // row -> { status, data?, error? }
   const [batch, setBatch] = useState(null); // { done, total } while "Analyse all" runs
   const batchRun = useRef(0); // changes on cancel / new file, so a running batch stops
+  const [exporting, setExporting] = useState(false);
+  // row -> { messages: [{ role: "user" | "assistant" | "note", content, images }], status, error, failed }
+  const [chats, setChats] = useState({});
+  const generation = useRef(0); // changes when the list is replaced, so late chat answers are dropped
 
-  const [needsSignIn, setNeedsSignIn] = useState(false);
-  const [theme, setTheme] = useState(initialTheme);
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    saveTheme(theme);
-  }, [theme]);
+  const replace = (data) => {
+    batchRun.current += 1;
+    generation.current += 1;
+    setBatch(null);
+    setResult(data);
+    setAnalyses({});
+    setChats({});
+    setQuery("");
+    setSelectedRow(null);
+  };
 
-  useEffect(() => {
-    loadStatus();
-  }, []);
+  const setChat = (row, chat) => setChats((prev) => ({ ...prev, [row]: chat }));
+  // What the backend gets: the real turns only, not the "solution updated" notes.
+  const forAI = (messages) =>
+    messages.filter((m) => m.role !== "note").map(({ role, content, images }) => ({ role, content, images: images ?? [] }));
 
-  // Also tells us whether sign-in is needed: the backend answers 401 when a password is set.
-  function loadStatus() {
-    getAIStatus()
-      .then((status) => {
-        setAIStatus(status);
-        setNeedsSignIn(false);
-      })
-      .catch((e) => (e instanceof AuthRequiredError ? setNeedsSignIn(true) : setAIStatus(null)));
-  }
-
-  const load = async (newFile, sheet) => {
-    setBusy(true);
-    setError("");
+  const askChat = async (ticket, messages) => {
+    const gen = generation.current;
+    const solved = analyses[ticket.row];
+    if (solved?.status !== "done") {
+      setChat(ticket.row, { messages, status: "error", failed: "send", error: "Get the solution first, then try again." });
+      return;
+    }
+    setChat(ticket.row, { messages, status: "sending" });
     try {
-      const data = await readExcel(newFile, sheet);
-      batchRun.current += 1;
-      setBatch(null);
-      setFile(newFile);
-      setResult(data);
-      setAnalyses({});
-      setQuery("");
-      setSelectedRow(null);
+      const { analysis, components = [] } = solved.data;
+      const answer = await chatAboutTicket(ticket, analysis, components, forAI(messages));
+      if (gen !== generation.current) return;
+      setChat(ticket.row, { messages: [...messages, { role: "assistant", content: answer.reply }], status: "idle" });
     } catch (e) {
-      if (e instanceof AuthRequiredError) setNeedsSignIn(true);
-      setError(e.message);
-    } finally {
-      setBusy(false);
+      if (e instanceof AuthRequiredError) onAuthRequired();
+      if (gen !== generation.current) return;
+      setChat(ticket.row, { messages, status: "error", failed: "send", error: e.message });
+    }
+  };
+
+  const sendChat = (ticket, content, images) =>
+    askChat(ticket, [...(chats[ticket.row]?.messages ?? []), { role: "user", content, images }]);
+
+  // After a failed answer the analyst's message is still last: ask again.
+  const retryChat = (ticket) => askChat(ticket, chats[ticket.row].messages);
+
+  // Rewrites the solution from the conversation. On failure the old solution stays.
+  const updateFromChat = async (ticket) => {
+    const gen = generation.current;
+    const { messages } = chats[ticket.row];
+    setChat(ticket.row, { messages, status: "updating" });
+    try {
+      const data = await analyzeTicket(ticket, forAI(messages));
+      if (gen !== generation.current) return;
+      setAnalyses((prev) => ({ ...prev, [ticket.row]: { status: "done", data } }));
+      setChat(ticket.row, {
+        messages: [...messages, { role: "note", content: "Solution updated from this chat." }],
+        status: "idle",
+      });
+    } catch (e) {
+      if (e instanceof AuthRequiredError) onAuthRequired();
+      if (gen !== generation.current) return;
+      setChat(ticket.row, { messages, status: "error", failed: "update", error: `The solution was not updated: ${e.message}` });
     }
   };
 
@@ -510,7 +1034,7 @@ export default function App() {
     try {
       next = { status: "done", data: await analyzeTicket(ticket) };
     } catch (e) {
-      if (e instanceof AuthRequiredError) setNeedsSignIn(true);
+      if (e instanceof AuthRequiredError) onAuthRequired();
       next = { status: "error", error: e.message };
     }
     // Ignore answers for a file that has since been replaced.
@@ -538,32 +1062,120 @@ export default function App() {
     if (run === batchRun.current) setBatch(null);
   };
 
-  const [exporting, setExporting] = useState(false);
-
-  const downloadExcel = async () => {
-    setExporting(true);
-    setError("");
-    try {
-      const items = result.tickets.map((t) => ({
-        ticket: t,
-        result: analyses[t.row]?.status === "done" ? analyses[t.row].data : null,
-      }));
-      const blob = await exportExcel(result.file_name, result.sheet, items);
-      saveBlob(blob, `${result.file_name.replace(/\.[^.]+$/, "")} - AI solutions.xlsx`);
-    } catch (e) {
-      if (e instanceof AuthRequiredError) setNeedsSignIn(true);
-      setError(e.message);
-    } finally {
-      setExporting(false);
-    }
-  };
-
   const cancelBatch = () => {
     batchRun.current += 1;
     setBatch(null);
     setAnalyses((prev) =>
       Object.fromEntries(Object.entries(prev).filter(([, state]) => state.status !== "loading")),
     );
+  };
+
+  const downloadExcel = async () => {
+    setExporting(true);
+    setError("");
+    try {
+      const items = result.tickets.map(({ images = [], ...t }) => ({
+        // Screenshots are not put in the workbook; their names are, so the reader knows they existed.
+        ticket: images.length ? { ...t, other_fields: { ...t.other_fields, Screenshots: images.map((i) => i.name).join(", ") } } : t,
+        result: analyses[t.row]?.status === "done" ? analyses[t.row].data : null,
+      }));
+      const blob = await exportExcel(result.file_name, result.sheet, items);
+      saveBlob(blob, `${result.file_name.replace(/\.[^.]+$/, "")} - AI solutions.xlsx`);
+    } catch (e) {
+      if (e instanceof AuthRequiredError) onAuthRequired();
+      setError(e.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return {
+    result, setResult, replace, query, setQuery, selectedRow, setSelectedRow,
+    analyses, batch, batchRun, runAnalysis, analyzeAll, cancelBatch, exporting, downloadExcel,
+    chats, sendChat, retryChat, updateFromChat,
+  };
+}
+
+// Signing out starts the page afresh, so that the next person doesn't see the previous one's tickets.
+export default function App() {
+  const [session, setSession] = useState(0);
+  return (
+    <TicketApp
+      key={session}
+      onSignOut={() => {
+        logout();
+        setSession((n) => n + 1);
+      }}
+    />
+  );
+}
+
+function TicketApp({ onSignOut }) {
+  const [file, setFile] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [aiStatus, setAIStatus] = useState(null);
+  const [me, setMe] = useState(null); // { role, sign_in_required }; null = not known yet
+  const [chosenMode, setMode] = useState("file"); // "file" | "typed" | "sops" | "sync" | "components" | "component-sync"
+  const modes = MODES.filter((m) => !m.admin || me?.role === "admin");
+  const mode = modes.some((m) => m.id === chosenMode) ? chosenMode : "file";
+
+  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const fileWs = useWorkspace(() => setNeedsSignIn(true), setError);
+  const typedWs = useWorkspace(() => setNeedsSignIn(true), setError);
+  const ws = mode === "typed" ? typedWs : fileWs;
+  const { result, analyses, batch, batchRun, query, setQuery, selectedRow, setSelectedRow } = ws;
+  const [theme, setTheme] = useState(initialTheme);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    saveTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    loadStatus();
+  }, []);
+
+  // Also tells us whether sign-in is needed: the backend answers 401 when a password is set.
+  function loadStatus() {
+    getMe()
+      .then((who) => {
+        setMe(who);
+        setNeedsSignIn(false);
+        return getAIStatus().then(setAIStatus);
+      })
+      .catch((e) => (e instanceof AuthRequiredError ? setNeedsSignIn(true) : setAIStatus(null)));
+  }
+
+  const load = async (newFile, sheet) => {
+    setBusy(true);
+    setError("");
+    try {
+      const data = await readExcel(newFile, sheet);
+      setFile(newFile);
+      fileWs.replace(data);
+    } catch (e) {
+      if (e instanceof AuthRequiredError) setNeedsSignIn(true);
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // A typed ticket joins the typed list, opens in the detail panel and is analysed at once.
+  const addTypedTicket = (subject, description, images = []) => {
+    const base = typedWs.result ?? TYPED_RESULT;
+    const last = base.tickets[base.tickets.length - 1];
+    const row = last ? last.row + 1 : 1;
+    const ticket = { row, id: `M-${String(row).padStart(4, "0")}`, subject, description, other_fields: {}, images };
+    setError("");
+    typedWs.setResult({ ...base, tickets: [...base.tickets, ticket] });
+    typedWs.setSelectedRow(row);
+    typedWs.runAnalysis(ticket, typedWs.batchRun.current);
+  };
+
+  const switchMode = (next) => {
+    setError("");
+    setMode(next);
   };
 
   const visible = useMemo(
@@ -592,6 +1204,16 @@ export default function App() {
         <span className="topbar-divider" />
         <span className="context-chip">Data and Cloud Services · Ticket Resolution</span>
         <span className="spacer" />
+        {me?.sign_in_required && !needsSignIn && (
+          <>
+            <span className="signed-in">
+              Signed in as <strong>{me.role}</strong>
+            </span>
+            <button type="button" className="theme-toggle" onClick={onSignOut}>
+              Sign out
+            </button>
+          </>
+        )}
         <ThemeToggle theme={theme} onChange={setTheme} />
       </header>
 
@@ -629,7 +1251,18 @@ export default function App() {
         </p>
       )}
 
-      <UploadZone onFile={(f) => load(f)} busy={busy} compact={!!result} />
+      <ModeSwitch modes={modes} mode={mode} onChange={switchMode} />
+
+      {mode === "file" && <UploadZone onFile={(f) => load(f)} busy={busy} compact={!!result} />}
+      {mode === "typed" && <TicketForm onSubmit={addTypedTicket} />}
+      {mode === "sops" && <SopLibrary onAuthRequired={() => setNeedsSignIn(true)} />}
+      {mode === "sync" && <SopSync onAuthRequired={() => setNeedsSignIn(true)} />}
+      {mode === "component-sync" && <ComponentSync onAuthRequired={() => setNeedsSignIn(true)} />}
+      {mode === "components" && (
+        <Suspense fallback={<p className="muted">Loading…</p>}>
+          <ComponentLibrary onAuthRequired={() => setNeedsSignIn(true)} />
+        </Suspense>
+      )}
 
       {error && (
         <div className="callout callout-danger" role="alert">
@@ -637,9 +1270,11 @@ export default function App() {
         </div>
       )}
 
-      {result && (
+      {(mode === "file" || mode === "typed") && result && (
         <>
-          <Summary result={result} busy={busy || !!batch} onSheet={(sheet) => load(file, sheet)} />
+          {mode === "file" && (
+            <Summary result={result} busy={busy || !!batch} onSheet={(sheet) => load(file, sheet)} />
+          )}
 
           {result.warnings.length > 0 && (
             <ul className="callout callout-warning warnings" aria-label="Warnings">
@@ -667,7 +1302,7 @@ export default function App() {
                 <span>
                   Analysing {batch.done} of {batch.total}
                 </span>
-                <button type="button" className="btn btn-ghost" onClick={cancelBatch}>
+                <button type="button" className="btn btn-ghost" onClick={ws.cancelBatch}>
                   Cancel
                 </button>
               </>
@@ -679,7 +1314,7 @@ export default function App() {
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={analyzeAll}
+                  onClick={ws.analyzeAll}
                   disabled={result.tickets.length === 0 || analysedCount === result.tickets.length}
                 >
                   Analyse all
@@ -687,11 +1322,11 @@ export default function App() {
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  onClick={downloadExcel}
-                  disabled={exporting || analysedCount === 0}
+                  onClick={ws.downloadExcel}
+                  disabled={ws.exporting || analysedCount === 0}
                   title={analysedCount === 0 ? "Analyse at least one ticket first" : "Download tickets with their AI solutions"}
                 >
-                  {exporting ? "Exporting…" : "Export to Excel"}
+                  {ws.exporting ? "Exporting…" : "Export to Excel"}
                 </button>
               </>
             )}
@@ -706,7 +1341,7 @@ export default function App() {
                     <th>Subject</th>
                     <th>Description</th>
                     <th>AI</th>
-                    <th className="num">Row</th>
+                    {mode === "file" && <th className="num">Row</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -719,12 +1354,19 @@ export default function App() {
                       onKeyDown={(e) => e.key === "Enter" && setSelectedRow(t.row)}
                     >
                       <td className="ticket-id">{t.id}</td>
-                      <td>{t.subject}</td>
+                      <td>
+                        {t.subject || (t.images?.length > 0 && <span className="muted">(screenshot only)</span>)}
+                        {t.images?.length > 0 && (
+                          <span className="pill shot-count" title="Screenshots attached">
+                            🖼 {t.images.length}
+                          </span>
+                        )}
+                      </td>
                       <td className="muted">{preview(t.description)}</td>
                       <td>
                         <AICell state={analyses[t.row]} />
                       </td>
-                      <td className="num">{t.row}</td>
+                      {mode === "file" && <td className="num">{t.row}</td>}
                     </tr>
                   ))}
                 </tbody>
@@ -734,8 +1376,13 @@ export default function App() {
             {selected && (
               <TicketDetail
                 ticket={selected}
+                typed={mode === "typed"}
                 analysis={analyses[selected.row]}
-                onAnalyze={() => runAnalysis(selected, batchRun.current)}
+                onAnalyze={() => ws.runAnalysis(selected, batchRun.current)}
+                chat={ws.chats[selected.row]}
+                onChatSend={(content, images) => ws.sendChat(selected, content, images)}
+                onChatRetry={() => ws.retryChat(selected)}
+                onChatUpdate={() => ws.updateFromChat(selected)}
                 onClose={() => setSelectedRow(null)}
               />
             )}

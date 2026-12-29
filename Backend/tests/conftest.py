@@ -1,3 +1,5 @@
+import os
+import tempfile
 from datetime import datetime
 from io import BytesIO
 
@@ -7,10 +9,19 @@ from openpyxl import Workbook
 
 from app.main import app  # note: this loads Backend/.env into the environment
 
-from app import auth, components  # noqa: E402
+from app import auth, component_library, component_sync, components, sops  # noqa: E402
+
+# Removed for the whole run, not per test: a background thread that outlives its test must not find them restored.
+for _name in ("EBS_USER", "EBS_PASSWORD", "EBS_DSN", "SOP_DB_SCHEMA", "SOP_DB_TABLESPACE", "EBS_CLIENT_DIR", "SOP_DB", "SOP_SOURCE", "SOP_DIR",
+              "COMPONENTS_SOURCE", "PMS_USER", "PMS_PASSWORD", "PMS_DSN", "PMS_TABLE", "PMS_HEADER_TABLE"):
+    os.environ.pop(_name, None)
+
+# The schedule and history of these tests, never the real ones (the app reads them in the background as well).
+os.environ["SOP_SYNC_FILE"] = os.path.join(tempfile.mkdtemp(prefix="sop-sync-"), "sop_sync.json")
+os.environ["COMPONENT_SYNC_FILE"] = os.environ["SOP_SYNC_FILE"].replace("sop_sync.json", "component_sync.json")
 
 AI_SETTINGS = ("AI_PROVIDER", "AI_MODE", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-               "APP_PASSWORD")
+               "APP_PASSWORD", "ADMIN_PASSWORD")
 
 
 @pytest.fixture(autouse=True)
@@ -21,6 +32,20 @@ def isolate_ai_settings(monkeypatch):
     monkeypatch.setenv("COMPONENTS_URL", "")  # no real component library in tests (test_components fakes one)
     auth.reset_for_tests()
     components.clear_cache()
+    monkeypatch.setenv("SOP_DIR", "")  # no real SOPs in tests (test_sops makes its own)
+    monkeypatch.delenv("SOP_SEND_TO_AI", raising=False)
+    monkeypatch.setenv("SOP_SEMANTIC", "false")  # test_sops_semantic uses a fake model
+    monkeypatch.setattr(sops, "SYNONYMS_FILE", sops.Path("no-synonyms.txt"))  # tests that need some write their own
+    monkeypatch.setenv("SOP_IMAGES", "false")  # test_sop_pictures and test_sop_db use fakes
+    monkeypatch.setenv("SOP_DB", "false")  # tests must never reach the real database
+    monkeypatch.delenv("SOP_SOURCE", raising=False)
+    for name in ("EBS_USER", "EBS_PASSWORD", "EBS_DSN", "SOP_DB_SCHEMA", "SOP_DB_TABLESPACE", "EBS_CLIENT_DIR", "COMPONENTS_SOURCE"):
+        monkeypatch.delenv(name, raising=False)
+    sops.reset_for_tests()
+    component_library.reset_for_tests()
+    component_sync.reset_for_tests()
+    for name in ("SOP_SYNC_FILE", "COMPONENT_SYNC_FILE"):
+        sops.Path(os.environ[name]).unlink(missing_ok=True)
 
 
 def make_xlsx(rows: list[list], extra_sheets: dict[str, list[list]] | None = None, title: str = "Sheet1") -> bytes:

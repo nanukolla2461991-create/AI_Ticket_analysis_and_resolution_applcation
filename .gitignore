@@ -1,4 +1,6 @@
-Backend/.venv/
+Backend/.venv*/
+Backend/models/
+Backend/data/
 __pycache__/
 .pytest_cache/
 Frontend/node_modules/

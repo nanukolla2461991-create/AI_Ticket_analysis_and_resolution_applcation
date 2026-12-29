@@ -1,11 +1,13 @@
 """Google Gemini provider: same prompt and same TicketAnalysis schema as the Claude provider."""
 
+import base64
+
 from google import genai
 from google.genai import errors, types
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from .ai import AIError
-from .models import Ticket, TicketAnalysis
+from .models import TicketAnalysis, TicketImage
 
 _clients: dict[str, genai.Client] = {}
 
@@ -23,18 +25,24 @@ def _get_client(api_key: str) -> genai.Client:
     return _clients[api_key]
 
 
-async def analyze_with_gemini(ticket: Ticket, api_key: str, model: str, system_prompt: str,
-                              prompt: str) -> tuple[TicketAnalysis, str]:
+def _parts(images: list[TicketImage], text: str) -> list:
+    """Screenshots go before the text; main.py has already checked that they decode."""
+    parts = [types.Part.from_bytes(data=base64.b64decode(i.data), mime_type=i.media_type) for i in images]
+    return parts + ([types.Part.from_text(text=text)] if text.strip() else [])
+
+
+def _contents(turns: list[tuple[str, list[TicketImage], str]]):
+    if len(turns) == 1:  # one request, no conversation
+        _, images, text = turns[0]
+        return [*_parts(images, ""), text] if images else text
+    return [types.Content(role="model" if role == "assistant" else "user", parts=_parts(images, text))
+            for role, images, text in turns]
+
+
+async def _generate(api_key: str, model: str, turns, config: types.GenerateContentConfig, what: str):
     try:
         response = await _get_client(api_key).aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                response_mime_type="application/json",
-                response_schema=TicketAnalysis,
-            ),
-        )
+            model=model, contents=_contents(turns), config=config)
     except errors.ClientError as exc:
         raise _client_error(exc, model) from exc
     except errors.ServerError as exc:
@@ -46,7 +54,57 @@ async def analyze_with_gemini(ticket: Ticket, api_key: str, model: str, system_p
 
     feedback = response.prompt_feedback
     if feedback is not None and feedback.block_reason:
-        raise AIError(f"Gemini declined to analyse this ticket ({feedback.block_reason}).", 422)
+        raise AIError(f"Gemini declined to {what} ({feedback.block_reason}).", 422)
+    return response
+
+
+class SearchTerms(BaseModel):
+    search_terms: list[str]
+
+
+_terms: dict[tuple[str, str], str] = {}  # the same search again, or its next page, does not ask again
+
+
+async def search_terms(api_key: str, model: str, query: str) -> str:
+    """Words that are likely to be in the reusable components someone is looking for."""
+    if (model, query) not in _terms:
+        response = await _generate(api_key, model, [("user", [], (
+            "Convert the user's request into 3 to 8 concise search terms or short phrases that are likely to appear in "
+            "component names, descriptions, keywords, file names, or source text. Preserve exact technical identifiers "
+            "and acronyms from the request. Do not answer the request or invent identifiers.\n"
+            f"User request: {query}"))], types.GenerateContentConfig(
+                temperature=0, response_mime_type="application/json", response_schema=SearchTerms), "read this search")
+        try:
+            terms = SearchTerms.model_validate_json(response.text or "").search_terms
+        except ValidationError as exc:
+            raise AIError("Gemini's answer was incomplete. Try again.", 502) from exc
+        found = " ".join(t.strip()[:100] for t in terms[:8] if t.strip())
+        if not found:
+            raise AIError("Gemini found no search terms.", 502)
+        if len(_terms) >= 200:
+            _terms.pop(next(iter(_terms)))
+        _terms[model, query] = found
+    return _terms[model, query]
+
+
+async def chat_with_gemini(api_key: str, model: str, system_prompt: str, turns) -> tuple[str, str]:
+    response = await _generate(api_key, model, turns, types.GenerateContentConfig(system_instruction=system_prompt),
+                               "answer this message")
+    reply = (response.text or "").strip()
+    if not reply:
+        raise AIError("Gemini sent an empty answer. Try again.", 502)
+    finish = response.candidates[0].finish_reason if response.candidates else None
+    if str(finish).endswith("MAX_TOKENS"):
+        reply += "\n\n(The answer was cut off. Ask the AI to continue.)"
+    return reply, response.model_version or model
+
+
+async def analyze_with_gemini(api_key: str, model: str, system_prompt: str, turns) -> tuple[TicketAnalysis, str]:
+    response = await _generate(api_key, model, turns, types.GenerateContentConfig(
+        system_instruction=system_prompt,
+        response_mime_type="application/json",
+        response_schema=TicketAnalysis,
+    ), "analyse this ticket")
 
     analysis = response.parsed
     if not isinstance(analysis, TicketAnalysis):

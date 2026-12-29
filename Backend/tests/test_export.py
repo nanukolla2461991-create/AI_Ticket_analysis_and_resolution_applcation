@@ -36,7 +36,7 @@ def test_exports_tickets_with_solutions(client):
     # source columns, then the extra Excel columns from all tickets, then the AI columns
     assert header[:6] == ["Ticket ID", "Excel row", "Subject", "Description", "Priority", "Assigned To"]
     assert header[6:] == ["AI priority", "AI category", "AI summary", "Likely root cause", "Resolution steps",
-                          "Questions for the user", "Suggested reusable components", "Confidence", "AI source"]
+                          "Questions for the user", "Suggested reusable components", "SOPs", "Confidence", "AI source"]
     row = dict(zip(header, rows[1]))
     assert row["Ticket ID"] == "T-0001" and row["Priority"] == "High" and row["AI priority"] == "Medium"
     assert row["Resolution steps"] == "1. Open the log.\n2. Fix the PO."

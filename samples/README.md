@@ -105,7 +105,7 @@ After the one-time setup, run this from the project folder, or double-click `sta
 .\start-all.cmd -Share     # also builds the app and starts the Cloudflare tunnel
 ```
 
-Each server opens in its own window, and closing a window stops that server. The script waits until each server answers. With `-Share`, it prints the `trycloudflare.com` link to share. A server that is already running is skipped. Add `-NoComponents` to skip the Reusable Component Assistant.
+Each server opens in its own window, and closing a window stops that server. The script waits until each server answers. With `-Share`, it prints the `trycloudflare.com` link to share once the link opens, which can take up to 2 minutes. Every run is a fresh start: copies that are still running are stopped first. This signs everyone out, and sharing gives a new link every time. Add `-NoComponents` to skip the Reusable Component Assistant.
 
 ### Start each server by hand
 

@@ -1,4 +1,7 @@
-"""Connection to the Reusable Component Assistant (RCA): find existing components for a ticket.
+"""Find existing reusable components for a ticket.
+
+With COMPONENTS_SOURCE=oracle they come from this app's own component library (component_library.py). Otherwise they
+come from the Reusable Component Assistant (RCA), as follows.
 
 RCA is a separate app (D:\\RU app\\reusable-component-assistant) with its own search index of the
 company's reusable components. This module calls its HTTP API:
@@ -15,20 +18,25 @@ contents (company code and documents) are never sent.
 """
 
 import asyncio
+import logging
 import os
 import re
 from collections import OrderedDict
 
 import httpx
+from fastapi.concurrency import run_in_threadpool
 
+from . import component_library
 from .models import ComponentFile, ReusableComponent, Ticket
+
+log = logging.getLogger(__name__)
 
 DEFAULT_URL = "http://127.0.0.1:8001"
 MAX_COMPONENTS = 5
 QUERY_CHARS = 480  # RCA accepts up to 500
 DESCRIPTION_CHARS = 300
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f]")  # RCA marks search hits with \x02 / \x03
-_cache: "OrderedDict[str, list[ReusableComponent]]" = OrderedDict()
+_cache: "OrderedDict[tuple[str, str], list[ReusableComponent]]" = OrderedDict()
 CACHE_SIZE = 500
 
 
@@ -54,6 +62,11 @@ def _clean(text) -> str:
 
 
 async def status() -> dict:
+    if component_library.enabled():
+        try:
+            return {"available": True, "components": component_library.current().stats["components"], "reason": None}
+        except component_library.Unavailable as exc:
+            return {"available": False, "components": None, "reason": str(exc)}
     try:
         async with client(3) as http:
             stats = (await http.get("/api/stats")).raise_for_status().json()
@@ -84,21 +97,44 @@ async def _search(client: httpx.AsyncClient, query: str) -> list[dict]:
     raise ComponentsUnavailable("The component search failed.")
 
 
-async def find_for_ticket(ticket: Ticket) -> list[ReusableComponent]:
-    query = ticket_query(ticket)
-    if not query:
-        return []
-    if query in _cache:
-        _cache.move_to_end(query)
-        return _cache[query]
+def _best_files(hits: list[dict]) -> "OrderedDict[int, dict]":
+    """Results are files, best first; keep the best file of each of the first components."""
+    first_file: "OrderedDict[int, dict]" = OrderedDict()
+    for hit in hits:
+        first_file.setdefault(int(hit["component_id"]), hit)
+        if len(first_file) == MAX_COMPONENTS:
+            break
+    return first_file
+
+
+async def better_terms(query: str) -> str | None:
+    """Search words for a request in plain language, from Gemini. None without Gemini, or if it fails."""
+    from . import ai, ai_gemini
+
+    if ai.status().mode != "gemini":
+        return None
+    try:
+        return await ai_gemini.search_terms(ai._gemini_key(), ai.GEMINI_MODEL, query)
+    except ai.AIError as exc:
+        log.info("Searching without better terms: %s", exc)
+        return None
+
+
+async def _from_library(query: str) -> tuple["OrderedDict[int, dict]", list[dict]]:
+    try:
+        component_library.current()  # before the AI is asked for nothing
+        terms = await better_terms(query)
+        found = await run_in_threadpool(component_library.search, query, terms=terms)
+        first_file = _best_files(found["results"])
+        return first_file, [component_library.detail(hit["id"], 0) or {} for hit in first_file.values()]
+    except component_library.Unavailable as exc:
+        raise ComponentsUnavailable(str(exc)) from exc
+
+
+async def _from_rca(query: str) -> tuple["OrderedDict[int, dict]", list[dict]]:
     try:
         async with client(60) as http:
-            hits = await _search(http, query)
-            first_file: "OrderedDict[int, dict]" = OrderedDict()
-            for hit in hits:  # results are files, best first; keep each component's best file
-                first_file.setdefault(int(hit["component_id"]), hit)
-                if len(first_file) == MAX_COMPONENTS:
-                    break
+            first_file = _best_files(await _search(http, query))
             details = await asyncio.gather(
                 *(http.get(f"/api/files/{hit['id']}", params={"preview_chars": 0}) for hit in first_file.values()),
                 return_exceptions=True,
@@ -106,10 +142,22 @@ async def find_for_ticket(ticket: Ticket) -> list[ReusableComponent]:
     except httpx.HTTPError as exc:
         raise ComponentsUnavailable("The Reusable Component Assistant is not running "
                                     f"(expected at {base_url()}).") from exc
+    return first_file, [d.json() if isinstance(d, httpx.Response) and d.status_code == 200 else {} for d in details]
+
+
+async def find_for_ticket(ticket: Ticket) -> list[ReusableComponent]:
+    query = ticket_query(ticket)
+    if not query:
+        return []
+    local = component_library.enabled()
+    key = (component_library.version() if local else "rca", query)
+    if key in _cache:
+        _cache.move_to_end(key)
+        return _cache[key]
+    first_file, details = await (_from_library(query) if local else _from_rca(query))
 
     found = []
-    for (component_id, hit), detail in zip(first_file.items(), details):
-        info = detail.json() if isinstance(detail, httpx.Response) and detail.status_code == 200 else {}
+    for (component_id, hit), info in zip(first_file.items(), details):
         files = [{"id": hit["id"], "file_name": hit.get("file_name"), "attachment_type": hit.get("attachment_type"),
                   "blob_bytes": hit.get("blob_bytes")}] + info.get("other_files", [])
         found.append(ReusableComponent(
@@ -123,7 +171,7 @@ async def find_for_ticket(ticket: Ticket) -> list[ReusableComponent]:
                                  attachment_type=_clean(f.get("attachment_type")), size_bytes=f.get("blob_bytes"))
                    for f in files],
         ))
-    _cache[query] = found
+    _cache[key] = found
     if len(_cache) > CACHE_SIZE:
         _cache.popitem(last=False)
     return found

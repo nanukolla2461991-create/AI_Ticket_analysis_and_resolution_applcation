@@ -1,0 +1,16 @@
+# Words that mean the same in the SOP search. One group per line: SHORT FORM = other form, other form, ...
+# Searching for any form finds all of them. Upper and lower case don't matter.
+# Save the file and the app uses the change within 30 seconds; no restart needed.
+
+PO = purchase order, purchase orders, purchase, purchases, purchasing
+PR = purchase requisition, purchase requisitions
+POS = point of sale, point of sales
+ASN = advance ship notice, advance shipment notice, advanced shipping notice
+BOM = bill of materials, bill of material
+NPI = new product introduction
+RFQ = request for quotation, request for quote
+UOM = unit of measure, units of measure
+RMA = return material authorization
+GL = general ledger
+AP = accounts payable
+AR = accounts receivable
