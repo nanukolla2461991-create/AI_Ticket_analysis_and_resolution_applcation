@@ -248,6 +248,7 @@ cd Frontend; npm test
 - `POST /api/login` with `{username, password}` returns `{token, expires_in_hours, role}`. `GET /api/me` returns `{role, sign_in_required}`.
 - All `/api/sops` addresses except `/api/sops/{id}/download` need the admin account.
 - `GET /api/health`
+- `GET /api/database/status` tries a new connection to the Oracle database (`EBS_*` settings) and returns `{connected, detail}`. Needs sign-in when a password is set. The **Backend** and **Database** buttons in the top bar use these two.
 - `POST /api/excel/read`
   - Send it as multipart form data: `file` (required: `.xlsx`, `.xlsm` or `.csv`) and `sheet` (optional).
   - It returns the file name, the sheet, the sheet list, the detected columns, the tickets, the count of blank rows skipped and any warnings.

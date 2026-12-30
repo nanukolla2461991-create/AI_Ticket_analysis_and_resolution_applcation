@@ -196,6 +196,23 @@ def connect():
         raise DatabaseError(f"Could not connect to the database ({_reason(exc)}).") from exc
 
 
+def check() -> None:
+    """Connect and run a trivial query; raises DatabaseError if that fails."""
+    connection = connect()
+    try:
+        connection.call_timeout = 15_000
+        with connection.cursor() as cursor:
+            cursor.execute("select 1 from dual")
+            cursor.fetchone()
+    except Exception as exc:
+        raise DatabaseError(f"The database did not answer ({_reason(exc)}).") from exc
+    finally:
+        try:
+            connection.close()
+        except Exception:  # a broken connection can fail to close; the answer is already known
+            log.debug("Closing the test connection failed", exc_info=True)
+
+
 _id_lock = threading.Lock()
 _last_id = 0
 

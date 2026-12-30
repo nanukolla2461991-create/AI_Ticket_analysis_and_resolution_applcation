@@ -114,7 +114,8 @@ h1, h2, h3 { margin: 0; }
   z-index: 10;
   display: flex;
   align-items: center;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 10px 16px;
   padding: 10px 32px;
 }
 .wordmark { display: flex; flex-direction: column; line-height: 1.1; }
@@ -155,6 +156,16 @@ h1, h2, h3 { margin: 0; }
   transition: background 200ms var(--ease);
 }
 .signed-in { font-size: 12.5px; color: var(--on-dark-lead); }
+.connection-test { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.connection-test:disabled { cursor: default; opacity: 0.7; }
+.connection-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--on-dark-label); }
+.connection-ok { background: var(--teal); }
+.connection-failed { background: var(--red); }
+.connection-testing { background: var(--orange); }
+/* Reasons for a failed test: a line of their own below the bar's other items. */
+.connection-messages { order: 1; flex-basis: 100%; font-size: 12.5px; color: var(--on-dark-warn); }
+.connection-messages:empty { display: none; }
+.connection-messages p { margin: 0; }
 .theme-toggle:hover { background: rgba(255, 255, 255, 0.08); }
 
 /* ---- Hero + stat strip ---------------------------------------------------------------- */

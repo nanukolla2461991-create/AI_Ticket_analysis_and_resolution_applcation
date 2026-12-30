@@ -85,6 +85,16 @@ def health():
     return {"status": "ok", "sign_in_required": auth.required()}
 
 
+@app.get("/api/database/status")
+def database_status():
+    """Whether the Oracle database of the EBS_* settings can be reached. Makes a new connection each time."""
+    try:
+        sop_db.check()
+    except sop_db.DatabaseError as exc:
+        return {"connected": False, "detail": str(exc)}
+    return {"connected": True, "detail": ""}
+
+
 @app.post("/api/login", response_model=LoginResponse)
 def login(body: LoginRequest, request: Request):
     if not auth.required():

@@ -75,6 +75,17 @@ export function getMe() {
   return request("/api/me");
 }
 
+// Connection tests for the top bar: both throw an error with the reason when there is no connection.
+export async function testBackend() {
+  const body = await request("/api/health");
+  if (body?.status !== "ok") throw new Error("The address answered, but not as the backend. Check VITE_API_URL.");
+}
+
+export async function testDatabase() {
+  const body = await request("/api/database/status");
+  if (!body?.connected) throw new Error(body?.detail || "The database could not be reached.");
+}
+
 // Sends an Excel file to the backend and returns the parsed tickets.
 export function readExcel(file, sheet) {
   const form = new FormData();

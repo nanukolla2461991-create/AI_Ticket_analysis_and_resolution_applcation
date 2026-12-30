@@ -15,6 +15,7 @@ import {
 import SopLibrary from "./SopLibrary.jsx";
 import SopSync from "./SopSync.jsx";
 import ComponentSync from "./ComponentSync.jsx";
+import ConnectionTests from "./ConnectionTests.jsx";
 import { saveBlob } from "./files.js";
 
 const ComponentLibrary = lazy(() => import("./ComponentLibrary.jsx")); // large, and only for admin
@@ -1204,6 +1205,7 @@ function TicketApp({ onSignOut }) {
         <span className="topbar-divider" />
         <span className="context-chip">Data and Cloud Services · Ticket Resolution</span>
         <span className="spacer" />
+        <ConnectionTests needsSignIn={needsSignIn} onAuthRequired={() => setNeedsSignIn(true)} />
         {me?.sign_in_required && !needsSignIn && (
           <>
             <span className="signed-in">
