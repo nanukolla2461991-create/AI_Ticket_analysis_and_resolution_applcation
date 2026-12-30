@@ -12,7 +12,7 @@ from app.main import app  # note: this loads Backend/.env into the environment
 from app import auth, component_library, component_sync, components, sops  # noqa: E402
 
 # Removed for the whole run, not per test: a background thread that outlives its test must not find them restored.
-for _name in ("EBS_USER", "EBS_PASSWORD", "EBS_DSN", "SOP_DB_SCHEMA", "SOP_DB_TABLESPACE", "EBS_CLIENT_DIR", "SOP_DB", "SOP_SOURCE", "SOP_DIR",
+for _name in ("EBS_USER", "EBS_PASSWORD", "EBS_DSN", "ORACLE_HOST", "ORACLE_PORT", "ORACLE_SERVICE_NAME", "SOP_DB_SCHEMA", "SOP_DB_TABLESPACE", "EBS_CLIENT_DIR", "SOP_DB", "SOP_SOURCE", "SOP_DIR",
               "COMPONENTS_SOURCE", "PMS_USER", "PMS_PASSWORD", "PMS_DSN", "PMS_TABLE", "PMS_HEADER_TABLE"):
     os.environ.pop(_name, None)
 
@@ -39,7 +39,7 @@ def isolate_ai_settings(monkeypatch):
     monkeypatch.setenv("SOP_IMAGES", "false")  # test_sop_pictures and test_sop_db use fakes
     monkeypatch.setenv("SOP_DB", "false")  # tests must never reach the real database
     monkeypatch.delenv("SOP_SOURCE", raising=False)
-    for name in ("EBS_USER", "EBS_PASSWORD", "EBS_DSN", "SOP_DB_SCHEMA", "SOP_DB_TABLESPACE", "EBS_CLIENT_DIR", "COMPONENTS_SOURCE"):
+    for name in ("EBS_USER", "EBS_PASSWORD", "EBS_DSN", "ORACLE_HOST", "ORACLE_PORT", "ORACLE_SERVICE_NAME", "SOP_DB_SCHEMA", "SOP_DB_TABLESPACE", "EBS_CLIENT_DIR", "COMPONENTS_SOURCE"):
         monkeypatch.delenv(name, raising=False)
     sops.reset_for_tests()
     component_library.reset_for_tests()

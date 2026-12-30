@@ -10,7 +10,8 @@ SOP_DB=true allows the app to save the SOPs of the folder (SOP_DIR) in the table
 the SOPs from the tables; the folder is then saved only when someone synchronises. Otherwise the app reads the
 folder, and saves its changes in the background.
 
-Settings in Backend/.env: SOP_DB, SOP_SOURCE, EBS_USER, EBS_PASSWORD, EBS_DSN (host:port/service), SOP_DB_SCHEMA (the
+Settings in Backend/.env: SOP_DB, SOP_SOURCE, EBS_USER, EBS_PASSWORD, ORACLE_HOST, ORACLE_PORT (1521 if not set),
+ORACLE_SERVICE_NAME (or, instead of these three, EBS_DSN as host:port/service), SOP_DB_SCHEMA (the
 schema that holds the tables) and EBS_CLIENT_DIR (Oracle client folder; needed when the database requires
 network encryption). SOP_DB_TABLESPACE: where to create the tables, if not in the user's default tablespace.
 
@@ -170,11 +171,25 @@ def _reason(exc: Exception) -> str:
     return code.group() if code else type(exc).__name__
 
 
+def address() -> str:
+    """host:port/service from ORACLE_HOST, ORACLE_PORT and ORACLE_SERVICE_NAME; EBS_DSN when none of them is set."""
+    host, port, service = (os.getenv(n, "").strip() for n in ("ORACLE_HOST", "ORACLE_PORT", "ORACLE_SERVICE_NAME"))
+    if not (host or port or service):
+        return os.getenv("EBS_DSN", "").strip()
+    if not (host and service):  # never mixed with EBS_DSN: that could reach another database than intended
+        raise DatabaseError("ORACLE_HOST and ORACLE_SERVICE_NAME must both be set in Backend/.env.")
+    port = port or "1521"
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise DatabaseError("ORACLE_PORT in Backend/.env is not a valid port number.")
+    return f"{host}:{port}/{service}"
+
+
 def connect():
     global _client_ready
-    user, password, dsn = (os.getenv(n, "").strip() for n in ("EBS_USER", "EBS_PASSWORD", "EBS_DSN"))
+    user, password = (os.getenv(n, "").strip() for n in ("EBS_USER", "EBS_PASSWORD"))
+    dsn = address()
     if not (user and password and dsn):
-        raise DatabaseError("EBS_USER, EBS_PASSWORD and EBS_DSN are not all set in Backend/.env.")
+        raise DatabaseError("EBS_USER, EBS_PASSWORD, ORACLE_HOST and ORACLE_SERVICE_NAME are not all set in Backend/.env.")
     try:
         import oracledb
     except ImportError as exc:
